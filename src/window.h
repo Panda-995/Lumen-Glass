@@ -79,7 +79,10 @@ static void layout(bool position) {
     if (quick) {
         x = anchor.x - w / 2;
         y = work.bottom - h - px(10);
-        if (work.top > mi.rcMonitor.top)
+        if (work.left > mi.rcMonitor.left || work.right < mi.rcMonitor.right) {
+            x = anchor.x < (work.left + work.right) / 2 ? work.left + px(10) : work.right - w - px(10);
+            y = anchor.y - h / 2;
+        } else if (work.top > mi.rcMonitor.top || anchor.y < (work.top + work.bottom) / 2)
             y = work.top + px(10);
     } else if (position) {
         x = (work.right + work.left - w) / 2;
@@ -140,7 +143,9 @@ static void hide() {
     releaseGraphics();
     SetWindowPos(panel, nullptr, 0, 0, 1, 1, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
 }
+static void stopWheel();
 static void show(int cmd) {
+    stopWheel();
     if (cmd == Quick && visible && quick) {
         hide();
         return;
@@ -201,15 +206,18 @@ static void command(int cmd) {
     else if (cmd == Show || cmd == Quick)
         show(cmd);
 }
+static bool iconV4;
 static void addTray() {
     tray.cbSize = sizeof tray;
     tray.hWnd = panel;
     tray.uID = 1;
-    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     tray.uCallbackMessage = TrayMsg;
     trayIcon(false);
-    lstrcpyW(tray.szTip, L"Lumen");
+    lstrcpyW(tray.szTip, L"Lumen  ·  滚轮调亮度");
     Shell_NotifyIconW(NIM_ADD, &tray);
+    tray.uVersion = NOTIFYICON_VERSION_4;
+    iconV4 = !!Shell_NotifyIconW(NIM_SETVERSION, &tray);
 }
 static void contextMenu() {
     POINT p{};
@@ -243,6 +251,7 @@ static void adjust(int id, int delta) {
         redraw();
     }
 }
+#include "tray.h"
 static void keyAction(int key) {
     if (key == VK_ESCAPE) {
         back();
@@ -270,12 +279,13 @@ static void keyAction(int key) {
         if (key == VK_RETURN || key == VK_SPACE)
             activate(focusId);
         if (key == VK_LEFT || key == VK_RIGHT)
-            adjust(focusId, key == VK_RIGHT ? 1 : -1);
+            adjust(focusId, (key == VK_RIGHT ? 1 : -1) * (GetKeyState(VK_SHIFT) < 0 ? 5 : 1));
     }
 }
 static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     float x = (GET_X_LPARAM(lp) + inset()) / dpi, y = (GET_Y_LPARAM(lp) + inset()) / dpi + scrollOffset;
     if (taskbarCreated && msg == taskbarCreated && !preview) {
+        stopWheel();
         addTray();
         return 0;
     }
@@ -305,10 +315,13 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_DEVICECHANGE:
+        topologyDirty = true;
         if (visible && !preview)
             SetTimer(h, Rescan, 650, nullptr);
         return msg == WM_DEVICECHANGE ? TRUE : 0;
     case WM_POWERBROADCAST:
+        if (wp == PBT_APMRESUMEAUTOMATIC)
+            topologyDirty = true;
         if (visible && wp == PBT_APMRESUMEAUTOMATIC)
             SetTimer(h, Rescan, 850, nullptr);
         return TRUE;
@@ -349,6 +362,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         int id = hit(x, y);
         if (id != hover) {
+            sliderResidual = 0;
             hover = id;
             auto hot = findHit(id);
             if (hot && hot->end > hot->start) {
@@ -362,6 +376,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
+        sliderResidual = 0;
         hover = None;
         redraw();
         return 0;
@@ -404,7 +419,8 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         keyAction((int)wp);
         return 0;
     case WM_MOUSEWHEEL: {
-        int steps = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        int steps =
+            wheelSteps(GET_WHEEL_DELTA_WPARAM(wp), sliderResidual, (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0);
         if (contentEnd > height) {
             scrollOffset = bound(scrollOffset - steps * 45, 0, contentEnd - height);
             redraw();
@@ -413,6 +429,11 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (wp == CheckHover) {
+            if (!mouseOverTray())
+                stopWheel();
+            return 0;
+        }
         if (wp == Motion) {
             if (progress(openTime, 260) >= 1 && progress(pageTime, 195) >= 1 &&
                 progress(toggleTime, 235) >= 1 && progress(hoverTime, 130) >= 1)
@@ -426,17 +447,28 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (dragging() || pendingWrites())
                 return 0;
             KillTimer(h, Rescan);
-            if (page != Details && page != Home)
+            if (page != Details && page != Home && page != Diagnostics)
                 moveTo(Home);
             refresh();
         } else if (wp == Dispatch)
             flushSlider();
         return 0;
+    case TrayScroll:
+        if (wheelListener && mouseOverTray())
+            scrollBrightness(wheelSteps(GET_WHEEL_DELTA_WPARAM(wp), trayResidual, GetKeyState(VK_SHIFT) < 0));
+        return 0;
     case TrayMsg:
-        if ((lp == WM_LBUTTONUP || lp == NIN_SELECT || lp == NIN_KEYSELECT) &&
+        lp = LOWORD(lp);
+        if (lp == WM_MOUSEMOVE || lp == NIN_POPUPOPEN) {
+            armWheel();
+            return 0;
+        }
+        if (lp == WM_RBUTTONDOWN || lp == WM_LBUTTONDOWN)
+            stopWheel();
+        if ((lp == NIN_SELECT || lp == NIN_KEYSELECT || (!iconV4 && lp == WM_LBUTTONUP)) &&
             GetTickCount64() - dismissed > 220)
             command(Quick);
-        if (lp == WM_RBUTTONUP)
+        if (lp == WM_CONTEXTMENU || (!iconV4 && lp == WM_RBUTTONUP))
             contextMenu();
         return 0;
     case CommandMsg:
@@ -458,7 +490,7 @@ int WINAPI wWinMain(HINSTANCE ins, HINSTANCE, LPWSTR args, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     preview = wcsstr(args, L"--preview") != nullptr;
     if (preview)
-        className = L"Lumen.Glass.2.2.Preview";
+        className = L"Lumen.Glass.3.Preview";
     int cmd = wcsstr(args, L"--quit")    ? Quit
               : wcsstr(args, L"--quick") ? Quick
               : wcsstr(args, L"--hide")  ? Hide
@@ -505,6 +537,7 @@ int WINAPI wWinMain(HINSTANCE ins, HINSTANCE, LPWSTR args, int) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    stopWheel();
     if (!preview)
         Shell_NotifyIconW(NIM_DELETE, &tray);
     if (tray.hIcon)

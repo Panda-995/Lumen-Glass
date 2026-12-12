@@ -136,6 +136,8 @@ static void logo(float x, float y, float r) {
     dot(x, y, r * .26f, white);
 }
 static void glyph(int k, float x, float y, Ink c = white) {
+    if (blackLevel(k))
+        k = k - BlackR + Red;
     Pen pen(c, 1.7f);
     pen.SetStartCap(LineCapRound);
     pen.SetEndCap(LineCapRound);
@@ -193,44 +195,71 @@ static void landscape(float x, float y, float w, float h, float light) {
         if (!sky.resize(W, H))
             return;
         previousLight = step;
-        float l = step * .01f, cy = .57f - .38f * l, cx = .753f;
-        Ink zenith = mix(0xff121b42, 0xff477fd4, l), horizon = mix(0xff665989, 0xffffbba3, l);
-        Ink ridges[] = {0xff9886bb, 0xff675da3, 0xff434882, 0xff253361, 0xff132340};
-        float ridge[5][800];
-        if (W > 800)
+        float l = step * .01f;
+        float day = bound((l - .18f) / .40f), noon = bound((l - .62f) / .38f), night = bound((.30f - l) / .16f);
+        float cy = .255f + .125f * sinf(3.14159f * l) - .09f * l, cx = .745f + .042f * l;
+        Ink zenith = mix(mix(0xff071334, 0xff535d9e, day), 0xff267fcd, noon);
+        Ink horizon = mix(mix(0xff465992, 0xffffb19d, day), 0xffcceaff, noon);
+        Ink glowInk = mix(mix(0xff93ceff, 0xffffbe78, day), 0xffffeba9, noon);
+        Ink disk = mix(0xffe1f6ff, 0xfffffae2, day);
+        Ink ridges[] = {0xff9f8ec3, 0xff7166a0, 0xff454a83, 0xff293666, 0xff132543};
+        for (auto &tone : ridges)
+            tone = mix(mix(tone, 0xff101839, (1 - l) * .57f), 0xff4994ca, noon * .29f);
+        static int lastWidth;
+        static float ridge[5][600];
+        if (W > (int)ARRAYSIZE(ridge[0]))
             return;
-        for (int i = 0; i < W; i++) {
-            float u = float(i) / W;
-            for (int k = 0; k < 5; k++) {
-                float phase = 3.1f * k + u * 8;
-                ridge[k][i] = .51f + k * .076f + .094f * sinf(phase * .89f - 1.5f) +
-                              .028f * sinf(phase * 2.1f) + .014f * sinf(phase * 3.33f) +
-                              .007f * sinf(u * 97 + k * 4) + .003f * cosf(u * 261 + k) + .002f * sinf(u * 455);
+        if (lastWidth != W) {
+            lastWidth = W;
+            for (int i = 0; i < W; i++) {
+                float u = float(i) / W;
+                for (int k = 0; k < 5; k++) {
+                    float phase = 3.1f * k + u * 8;
+                    ridge[k][i] = .51f + k * .076f + .094f * sinf(phase * .89f - 1.5f) +
+                                  .028f * sinf(phase * 2.1f) + .014f * sinf(phase * 3.33f) +
+                                  .007f * sinf(u * 97 + k * 4) + .003f * cosf(u * 261 + k) +
+                                  .002f * sinf(u * 455);
+                }
             }
         }
         for (int j = 0; j < H; j++) {
             float v = float(j) / H;
-            Ink base = mix(zenith, horizon, powf(bound(v * 1.98f), 1.6f));
+            float s = bound(v * 1.96f);
+            Ink base = mix(zenith, horizon, s * (.24f + s * .76f));
             for (int i = 0; i < W; i++) {
                 float u = float(i) / W, dx = (u - cx) * W / H, dy = v - cy, d2 = dx * dx + dy * dy;
                 float glow = 1 / (1 + 7 * d2);
-                Ink c = mix(base, 0xffffd493, glow * (.4f + l * .55f));
-                c = mix(c, 0xffffefbc, 1 / (1 + 48 * d2));
-                c = mix(c, 0xfffffae2, (.015f - d2) * 650);
-                for (int k = 0; k < 5; k++) {
+                Ink c = mix(base, glowInk, glow * (.24f + day * .60f));
+                c = mix(c, disk, (.25f + .65f * day) / (1 + 55 * d2));
+                float lens = (dx - .043f) * (dx - .043f) + (dy + .048f) * (dy + .048f);
+                c = mix(c, disk, bound((.013f - d2) * 735) * (1 - night * bound((.011f - lens) * 735)));
+                // Only the closest visible ridge and its silhouette contribute to the pixel.
+                for (int k = 4; k >= 0; --k) {
                     float d = v - ridge[k][i];
-                    if (d < -.005f)
+                    if (d * H < .5f)
                         continue;
-                    Ink color = mix(ridges[k], 0xff101839, (1 - l) * .55f);
-                    color = mix(color, 0xffffaf82, glow * (4 - k) * .205f);
-                    color = mix(color, 0xffa7abdd, d * (4 - k) * .34f);
-                    c = mix(c, color, d * H + .5f);
+                    Ink color = mix(ridges[k], glowInk, glow * (4 - k) * .19f);
+                    c = mix(color, 0xffa7abdd, d * (4 - k) * .34f);
+                    if (k < 4 && v > ridge[k + 1][i] - .5f / H)
+                        c = mix(c, mix(ridges[k + 1], glowInk, glow * (3 - k) * .19f),
+                                (v - ridge[k + 1][i]) * H + .5f);
+                    break;
                 }
                 float mask = bound((.65f - u) * 1.55f);
                 c = mix(c, 0xff0d1a3b, bound(mask * .75f + bound((v - .55f) * 1.65f)));
                 ((Ink *)sky.pixels)[j * W + i] = c;
             }
         }
+        if (night > 0)
+            for (unsigned k = 1; k < 39; k++) {
+                unsigned seed = k * 2654435761u;
+                int i = W / 10 + (seed % unsigned(W * 8 / 10)), j = H / 18 + ((seed >> 12) % unsigned(H / 3));
+                if (fabsf(float(i) / W - cx) < .068f)
+                    continue;
+                auto *pixel = (Ink *)sky.pixels + j * W + i;
+                *pixel = mix(*pixel, white, night * (.38f + .17f * (k % 4)));
+                pixel[1] = mix(pixel[1], white, night * .18f);
+            }
     }
     Bitmap b(W, H, W * 4, PixelFormat32bppPARGB, sky.pixels);
     // Antialias clipped corners using a texture brush.
@@ -247,7 +276,15 @@ static void glass(float x, float y, float w, float h, float r, bool over = false
     wash(x, y, w, h, r, over ? 0x40ffffff : 0x28ffffff, over ? 0x25ffffff : 0x09ffffff, w * .25f);
     box(x + .4f, y + .4f, w - .8f, h - .8f, r, 0, over ? 0x88ffffff : 0x46ffffff, .9f);
 }
-static void knob(float x, float y, float r) {
+static void knob(float x, float y, float r, bool held = false) {
+    if (held) {
+        float a = r + 3;
+        box(x - a - 1, y - r + 1, 2 * a + 2, 2 * r + 2, r + 1, 0x28122242);
+        wash(x - a, y - r, 2 * a, 2 * r, r, 0xf9ffffff, 0x947bb2f0, 6);
+        box(x - a + .5f, y - r + .5f, 2 * a - 1, 2 * r - 1, r - .5f, 0, 0xf3ffffff);
+        line(x - 4, y - r + 3, x + 4, y - r + 3, 0xd4ffffff, 1.2f);
+        return;
+    }
     dot(x, y + 2, r + 2, 0x16030719);
     dot(x, y + 1, r + 1, 0x25030719);
     wash(x - r, y - r, 2 * r, 2 * r, r, 0xffffffff, 0xdcd1e6ff, r);

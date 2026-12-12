@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Drawing
-$sizes=@(16,20,24,32,48,64)
+$sizes=@(16,32,48)
 $streams=foreach($n in $sizes){
     $b=[Drawing.Bitmap]::new($n,$n)
     $g=[Drawing.Graphics]::FromImage($b)

@@ -3,12 +3,36 @@
 #include <highlevelmonitorconfigurationapi.h>
 #include <lowlevelmonitorconfigurationapi.h>
 
+#include "identity.h"
 // All state below Screen belongs to the window thread. Workers receive value copies.
-enum Control { Light, Contrast, Volume, Mute, Preset, Red, Green, Blue, Sharp, Input, Power, Hdr, Count };
-constexpr BYTE code[] = {0x10, 0x12, 0x62, 0x8D, 0x14, 0x16, 0x18, 0x1A, 0x87, 0x60, 0xD6};
+enum Control {
+    Light,
+    Contrast,
+    Volume,
+    Mute,
+    Preset,
+    Red,
+    Green,
+    Blue,
+    Sharp,
+    Saturation,
+    Hue,
+    BlackR,
+    BlackG,
+    BlackB,
+    Mode,
+    Input,
+    Power,
+    Hdr,
+    Count
+};
+constexpr BYTE code[] = {0x10, 0x12, 0x62, 0x8D, 0x14, 0x16, 0x18, 0x1A, 0x87,
+                         0x8a, 0x90, 0x6c, 0x6e, 0x70, 0xdc, 0x60, 0xD6};
+static_assert(ARRAYSIZE(code) == Hdr && Count < 32);
 constexpr int MaxScreens = 16, MaxChoices = 32;
 struct Feature {
-    int value, maximum, n, choices[MaxChoices];
+    int value, maximum, n;
+    BYTE choices[MaxChoices];
     bool valid;
     unsigned pending;
     int requested;
@@ -20,6 +44,7 @@ struct Target {
     UINT32 id;
     WCHAR dev[32], path[128];
     bool modern, cloned, pro;
+    BYTE bits;
 };
 struct Screen {
     Target target;
@@ -28,6 +53,10 @@ struct Screen {
     bool scanned[2], busy[2], portrait;
     unsigned seen, locked;
     bool linkFailed;
+    Identity identity;
+    DWORD lastError;
+    unsigned advertised, verified;
+    WORD mccs;
 };
 static Screen monitors[MaxScreens];
 static int total, selected;
@@ -44,6 +73,7 @@ static bool hdrInfo(Target &t, Feature &f) {
     v.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2, sizeof v, t.adapter, t.id};
     t.modern = DisplayConfigGetDeviceInfo(&v.header) == ERROR_SUCCESS;
     if (t.modern) {
+        t.bits = (BYTE)v.bitsPerColorChannel;
         f.valid = v.highDynamicRangeSupported && !v.advancedColorLimitedByPolicy;
         f.value = v.activeColorMode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR;
     } else {
@@ -51,6 +81,7 @@ static bool hdrInfo(Target &t, Feature &f) {
         old.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof old, t.adapter, t.id};
         if (DisplayConfigGetDeviceInfo(&old.header) != ERROR_SUCCESS)
             return false;
+        t.bits = (BYTE)old.bitsPerColorChannel;
         f.valid = old.advancedColorSupported && !old.advancedColorForceDisabled && !old.wideColorEnforced;
         f.value = old.advancedColorEnabled;
     }
@@ -121,6 +152,7 @@ static bool topology(Screen *out, int &size) {
             lstrcpynW(s.name, b.monitorFriendlyDeviceName, 80);
         else
             wsprintfW(s.name, L"显示器 %d", size + 1);
+        s.identity = readIdentity(b);
         // This DDC firmware uses 8-bit user gains but advertises a maximum of 100.
         t.pro =
             b.edidManufactureId == 0x6c50 && b.edidProductCodeId == 0x2006 && !lstrcmpiW(s.name, L"27U8A Pro");
@@ -131,11 +163,9 @@ static bool topology(Screen *out, int &size) {
             auto r = dst.refreshRate;
             unsigned hz =
                 r.Denominator ? unsigned(double(r.Numerator) / r.Denominator + .5) : dm.dmDisplayFrequency;
-            const WCHAR *link = dst.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL
-                                    ? L"   ·   DP"
-                                : dst.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI ? L"   ·   HDMI"
-                                                                                               : L"";
-            wsprintfW(s.info, L"%u × %u   ·   %u Hz%s", dm.dmPelsWidth, dm.dmPelsHeight, hz, link);
+            const WCHAR *link = connection(dst.outputTechnology);
+            wsprintfW(s.info, L"%u × %u  ·  %u Hz%s%s", dm.dmPelsWidth, dm.dmPelsHeight, hz,
+                      *link ? L"  ·  " : L"", link);
         }
         hdrInfo(t, s.f[Hdr]);
         for (int j = 0; j < size; j++)
@@ -180,7 +210,7 @@ static bool supports(const char *p, BYTE key, Feature &f) {
     if (!*p)
         return false;
     p += 3;
-    while (*p == ' ')
+    while (*p && (unsigned char)*p <= 32)
         p++;
     if (*p != '(')
         return false;
@@ -203,11 +233,22 @@ static bool supports(const char *p, BYTE key, Feature &f) {
         if (depth == 1) {
             current = v;
             found |= v == key;
-        } else if (depth == 2 && current == key && f.n < MaxChoices)
-            f.choices[f.n++] = v;
+        } else if (depth == 2 && current == key && f.n < MaxChoices) {
+            int i = 0;
+            while (i < f.n && f.choices[i] != v)
+                ++i;
+            if (i == f.n)
+                f.choices[f.n++] = v;
+        }
+    }
+    if (depth) {
+        f.n = 0;
+        return false;
     }
     return found;
 }
+static bool blackLevel(int k) { return k >= BlackR && k <= BlackB; }
+static bool picker(int k) { return k == Preset || k == Input || k == Mode; }
 static bool rgb(int k) { return k >= Red && k <= Blue; }
 static bool sample(HANDLE h, int k, Feature &f, bool byteGain = false) {
     DWORD x = 0, y = 0;
@@ -218,7 +259,7 @@ static bool sample(HANDLE h, int k, Feature &f, bool byteGain = false) {
         x &= 255;
         if (x != 1 && x != 2)
             return false;
-    } else if (k == Input || k == Preset || k == Power)
+    } else if (picker(k) || k == Power)
         x &= 255;
     else {
         if (k == Volume) {
@@ -287,6 +328,12 @@ struct Job {
     unsigned epoch, serial;
     int screen, key, value; // -1 core scan, -2 detailed scan
     bool highLevel = false;
+    DWORD error = 0;
+    unsigned advertised = 0;
+    WORD mccs = 0;
+    int wheelDelta = 0;
+    bool relative = false;
+    int maximum = 0;
 };
 struct Reply {
     Job j;
@@ -294,7 +341,7 @@ struct Reply {
     bool ok;
 };
 static SRWLOCK lock = SRWLOCK_INIT;
-static Job jobs[MaxScreens * (Count + 2)];
+static Job jobs[MaxScreens + Count + 4];
 static int waiting;
 static bool running;
 static volatile LONG epochNow;
@@ -320,13 +367,18 @@ static bool takeJob(Job &j, bool writesOnly) {
     return have;
 }
 static void runJob(Job j);
-static void drainWrites() {
+static void drainWrites(const Job &scanJob, bool &userGain, HANDLE h) {
     Job next;
-    while (takeJob(next, true))
+    while (takeJob(next, true)) {
         runJob(next);
+        if (scanJob.t.pro && next.screen == scanJob.screen && next.key == Preset) {
+            Feature mode{};
+            userGain = sample(h, Preset, mode) && mode.value == 11;
+        }
+    }
 }
 static volatile LONG panelOpen;
-static bool scan(Job j, HANDLE h) {
+static bool scan(Job &j, HANDLE h) {
     int failures = 0, successes = 0;
     bool detail = j.key == -2;
     bool userGain = false;
@@ -345,20 +397,32 @@ static bool scan(Job j, HANDLE h) {
                 caps[0] = 0;
         }
     }
+    if (caps) {
+        for (int k = Light; k < Hdr; k++) {
+            Feature temp{};
+            if (supports(caps, code[k], temp))
+                j.advertised |= 1u << k;
+        }
+        if (auto v = strstr(caps, "mccs_ver(")) {
+            v += 9;
+            if (v[0] >= '1' && v[0] <= '9' && v[1] == '.' && v[2] >= '0' && v[2] <= '9')
+                j.mccs = ((v[0] - '0') << 8) | (v[2] - '0');
+        }
+    }
     for (int i = detail ? Preset : Light; i < (detail ? Hdr : Preset) && currentJob(j); i++) {
-        drainWrites();
+        drainWrites(j, userGain, h);
         if (!currentJob(j) || !InterlockedCompareExchange(&panelOpen, 0, 0))
             break;
         Feature f{};
-        bool advertised = caps && supports(caps, code[i], f);
-        if (detail && caps && *caps && !advertised && (i == Power || i == Preset || i == Input))
-            continue;
-        if ((i == Input || i == Preset || i == Power) && !f.n)
+        if (caps)
+            supports(caps, code[i], f);
+        // Continuous values may exist even if not advertised. Selectors need a device-provided list.
+        if ((picker(i) || i == Power) && !f.n)
             continue;
         DWORD error = 0;
         if (probeValue(h, i, f, userGain, error)) {
             ++successes;
-            if ((i == Input || i == Preset) && (!listed(f, f.value) || f.n < 2))
+            if (picker(i) && (!listed(f, f.value) || f.n < 2))
                 continue;
             if (i == Power && (!listed(f, 4) || f.value != 1))
                 continue;
@@ -367,18 +431,30 @@ static bool scan(Job j, HANDLE h) {
             Job update = j;
             update.key = i;
             deliver(update, f, true);
-        } else if (busError(error) && ++failures >= 2 && !successes)
-            break;
+        } else if (busError(error)) {
+            j.error = error;
+            if (++failures >= 2 && !successes)
+                break;
+        }
     }
     if (caps)
         HeapFree(GetProcessHeap(), 0, caps);
     return successes || failures < 2;
+}
+static int stepValue(int from, int maximum, int steps) {
+    const int unit = maximum > 100 ? (maximum + 50) / 100 : 1;
+    int value = from + steps * unit;
+    return value < 0 ? 0 : value > maximum ? maximum : value;
 }
 static void runJob(Job j) {
     if (!currentJob(j))
         return;
     Feature f{};
     bool ok = false;
+    if (j.key >= 0 && !j.t.path[0]) {
+        deliver(j, f, false);
+        return;
+    }
     if (j.key >= 0 && j.t.path[0]) {
         DISPLAYCONFIG_TARGET_DEVICE_NAME d{};
         d.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof d, j.t.adapter, j.t.id};
@@ -411,8 +487,27 @@ static void runJob(Job j) {
         GetPhysicalMonitorsFromHMONITOR(j.t.handle, 1, &pm)) {
         HANDLE h = pm.hPhysicalMonitor;
         if (j.key < 0) {
-            ok = scan(j, h);
+            if (InterlockedCompareExchange(&panelOpen, 0, 0))
+                ok = scan(j, h);
         } else {
+            if (j.relative) {
+                Feature before{};
+                DWORD err = 0;
+                if (!probeValue(h, Light, before, false, err)) {
+                    DestroyPhysicalMonitors(1, &pm);
+                    j.error = err;
+                    deliver(j, {}, false);
+                    return;
+                }
+                j.highLevel = before.highLevel;
+                j.maximum = before.maximum;
+                j.value = stepValue(before.value, before.maximum, j.wheelDelta);
+                if (before.value == j.value) {
+                    DestroyPhysicalMonitors(1, &pm);
+                    deliver(j, before, true);
+                    return;
+                }
+            }
             bool permitted = true;
             if (j.t.pro && rgb(j.key)) {
                 Feature mode{};
@@ -422,7 +517,7 @@ static void runJob(Job j) {
                                                              : SetMonitorContrast(h, j.value))
                                            : SetVCPFeature(h, code[j.key], j.value));
             if (j.key != Input && j.key != Power) {
-                Sleep(j.key == Preset ? 320 : 75);
+                Sleep(j.key == Preset || j.key == Mode ? 320 : 75);
                 auto readCurrent = [&]() {
                     return j.highLevel ? highRead(h, j.key, f) : sample(h, j.key, f, j.t.pro && rgb(j.key));
                 };
@@ -435,7 +530,27 @@ static void runJob(Job j) {
                     if (!read)
                         f = previous;
                 }
-                ok = ok && read && f.value == j.value;
+                // A few drivers acknowledge via readback even when the write API returned false.
+                if ((!read || f.value != j.value) && permitted && (j.key == Light || j.key == Contrast)) {
+                    Feature alt{};
+                    bool can = j.highLevel ? sample(h, j.key, alt) : highRead(h, j.key, alt);
+                    if (can && alt.maximum == j.maximum && alt.value == j.value) {
+                        read = true;
+                        f = alt;
+                    } else if (can && alt.maximum == j.maximum && currentJob(j)) {
+                        if (j.highLevel)
+                            SetVCPFeature(h, code[j.key], j.value);
+                        else if (j.key == Light)
+                            SetMonitorBrightness(h, j.value);
+                        else
+                            SetMonitorContrast(h, j.value);
+                        Sleep(125);
+                        read = j.highLevel ? sample(h, j.key, alt) : highRead(h, j.key, alt);
+                        if (read)
+                            f = alt;
+                    }
+                }
+                ok = permitted && read && f.value == j.value;
                 if (ok && j.key == Preset) {
                     // Publish all three gains before unlocking the new preset.
                     for (int channel = Red; channel <= Blue; channel++) {
@@ -476,6 +591,10 @@ static bool enqueue(Job j) {
                 --i;
             }
         ++waiting;
+    } else if (j.relative && jobs[i].relative) {
+        int sum = jobs[i].wheelDelta + j.wheelDelta;
+        j.wheelDelta = sum < -100 ? -100 : sum > 100 ? 100 : sum;
+        // Opposite scrolls cancel. Still read once to complete the outstanding serial.
     }
     jobs[i] = j;
     if (!running) {

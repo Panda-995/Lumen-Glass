@@ -65,18 +65,52 @@ static void checkFrame() {
     }
 }
 int wmain(int argc, wchar_t **argv) {
+    BYTE b[128] = {0, 255, 255, 255, 255, 255, 255, 0, 0x50, 0x6c, 6, 32, 1};
+    b[16] = 29;
+    b[17] = 36;
+    b[18] = 1;
+    b[21] = 60;
+    b[22] = 34;
+    for (int i = 0; i < 127; i++)
+        b[127] -= b[i];
+    Identity id{};
+    assert(!parseEdid(id, b, 127) && parseEdid(id, b, 128) && id.verified && id.year == 2026 &&
+           id.widthMm == 600 && id.serialHash && !lstrcmpW(id.model, L"TCL2006"));
+    b[53] ^= 1;
+    assert(!parseEdid(id, b, 128));
+    Screen old{}, candidates[2]{};
+    old.identity = candidates[0].identity = candidates[1].identity = id;
+    candidates[0].target.id = 1;
+    candidates[1].target.id = 2;
+    assert(matchScreen(old, candidates, 2) < 0);
+    candidates[1].identity.serialHash++;
+    assert(matchScreen(old, candidates, 2) == 0);
+    int rest = 0;
+    assert(wheelSteps(30, rest, false) == 0 && wheelSteps(90, rest, false) == 1 &&
+           wheelSteps(-240, rest, true) == -10);
+    assert(stepValue(99, 100, 5) == 100 && stepValue(2, 255, -1) == 0);
+    puts("PASS EDID validation, ambiguous display routing, fractional wheel deltas");
     Feature f{};
     const char *caps = "(vcp(10 14(05 06 0B) 60(11 12 0f 10) 62 D6(01 04 05)))";
     assert(supports(caps, code[Input], f) && f.n == 4 && f.choices[2] == 15);
     f = {};
     assert(!supports(caps, 0x12, f));
     assert(!supports("xxvc", 0x12, f));
+    assert(!supports("vcp(14(06 0B)", 0x14, f) && f.n == 0);
+    assert(supports("VCP\t(14(06 0B 06))", 0x14, f) && f.n == 2);
     running = true;
     assert(enqueue({{}, 0, 0, 0, -1, 0}));
     assert(enqueue({{}, 0, 1, 0, Light, 30}));
     assert(enqueue({{}, 0, 2, 1, Light, 50}));
     assert(enqueue({{}, 0, 3, 0, Light, 40}));
     assert(waiting == 3 && jobs[0].value == 40 && jobs[1].value == 50 && jobs[2].key == -1);
+    invalidateJobs();
+    Job step{{}, generation, 1, 0, Light, 0};
+    step.relative = true;
+    step.wheelDelta = 3;
+    assert(enqueue(step) && enqueue(step) && waiting == 1 && jobs[0].wheelDelta == 6);
+    step.wheelDelta = -6;
+    assert(enqueue(step) && jobs[0].wheelDelta == 0);
     running = false;
     invalidateJobs();
     puts("PASS VCP lists, queue isolation, coalescing, write priority");
@@ -119,10 +153,32 @@ int wmain(int argc, wchar_t **argv) {
             checkFrame();
             assert(findHit(Light) && findHit(Hdr) && findHit(More));
             assert((findHit(Startup) != nullptr) == !quick);
+            assert(sky.w > 0 && ((Ink *)sky.pixels)[sky.w * 10 + 10]);
+            assert(findHit(Contrast)->x > margin + 60);
+            int saved = active().f[Light].value;
+            scrollBrightness(-68);
+            checkFrame();
+            assert(active().f[Light].value == saved - 68);
+            scrollBrightness(68);
+            activate(Info);
+            checkFrame();
+            assert(page == Diagnostics && findHit(Refresh));
+            back();
+            checkFrame();
             activate(Hdr);
             assert(active().f[Hdr].value);
             activate(Hdr);
             activate(More);
+            checkFrame();
+            assert(findHit(Blacks) && findHit(Mode));
+            activate(Blacks);
+            checkFrame();
+            assert(findHit(BlackR) && findHit(BlackG) && findHit(BlackB));
+            back();
+            activate(Mode);
+            checkFrame();
+            assert(page == PickMode && findHit(Choice));
+            back();
             checkFrame();
             activate(Preset);
             checkFrame();
@@ -150,14 +206,15 @@ int wmain(int argc, wchar_t **argv) {
     }
     puts("PASS main, tray, monitor picker, HDR-only, presets, confirmation, 100-200% DPI");
     DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-    for (int n = 0; n < 15; n++) {
+    int cycles = argc > 1 && !lstrcmpW(argv[1], L"--stress") ? 1000 : 15;
+    for (int n = 0; n < cycles; n++) {
         hide();
         visible = true;
         prepare();
         checkFrame();
     }
     DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-    printf("PASS 15 open/close cycles GDI objects %lu -> %lu\n", before, after);
+    printf("PASS %d open/close cycles GDI objects %lu -> %lu\n", cycles, before, after);
     assert(after <= before + 2);
     hide();
     preview = false;
@@ -235,6 +292,10 @@ int wmain(int argc, wchar_t **argv) {
         pump();
         checkFrame();
         assert(active().f[Input].valid && active().f[Preset].valid);
+        assert(active().identity.verified && active().f[BlackR].valid && active().f[BlackG].valid &&
+               active().f[BlackB].valid);
+        printf("Physical controls: %d, MCCS: %x, EDID: %ls\n", reported(), active().mccs,
+               active().identity.model);
         if (active().f[Preset].value == 11) {
             assert(active().f[Red].maximum == 255 && findHit(Red) && findHit(Green) && findHit(Blue));
         }

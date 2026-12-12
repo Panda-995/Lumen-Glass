@@ -28,20 +28,24 @@ enum Action {
     More,
     Startup,
     Back,
+    Info,
+    Blacks,
     EnableRGB,
     Confirm,
     Cancel,
     Choice = 200
 };
-enum View { Home, Details, PickScreen, PickPreset, PickInput, Warning };
+enum View { Home, Details, PickScreen, PickPreset, PickInput, PickMode, Diagnostics, Shadows, Warning };
 enum Timers { Motion = 1, Notify, Rescan, Dispatch };
-static const WCHAR *names[] = {L"亮度", L"对比度", L"音量", L"静音",   L"色温",       L"红色",
-                               L"绿色", L"蓝色",   L"锐度", L"输入源", L"关闭显示器", L"HDR"};
-static const WCHAR *className = L"Lumen.Glass.2.2";
+static const WCHAR *names[] = {L"亮度", L"对比度", L"音量",     L"静音",   L"色温",       L"红色",
+                               L"绿色", L"蓝色",   L"锐度",     L"饱和度", L"色调",       L"红色",
+                               L"绿色", L"蓝色",   L"图像模式", L"输入源", L"关闭显示器", L"HDR"};
+static const WCHAR *className = L"Lumen.Glass.3";
 static HINSTANCE instance;
 static ULONG_PTR token;
 static UINT taskbarCreated;
 static NOTIFYICONDATAW tray;
+static bool topologyDirty = true;
 static bool quick, visible, autoStart, reduced, acrylic;
 static int page, hover = None, down = None, focusId = None, choiceValue;
 static float width, height, margin, scrollOffset, contentEnd, maxHeight;
@@ -59,6 +63,7 @@ static bool pendingWrites() {
 static Screen &active() { return monitors[selected]; }
 static WCHAR note[128];
 static ULONGLONG openTime, pageTime, toggleTime, hoverTime;
+static int pageDirection = 1;
 static int animatedSwitch = None;
 static void layout(bool position = false);
 static void show(int cmd);
@@ -116,6 +121,21 @@ static bool changeStartup(bool on) {
     autoStart = starts();
     return !err && autoStart == on;
 }
+static int matchScreen(const Screen &old, Screen *list, int n) {
+    int match = -1, count = 0;
+    for (int i = 0; i < n; i++) {
+        const auto &a = old.identity, &b = list[i].identity;
+        if (a.serialHash && b.serialHash && a.serialHash != b.serialHash)
+            continue;
+        if (same(old.target, list[i].target))
+            return i;
+        if (a.model[0] && !lstrcmpiW(a.model, b.model) && a.serialHash && a.serialHash == b.serialHash) {
+            match = i;
+            ++count;
+        }
+    }
+    return count == 1 ? match : -1;
+}
 static void scanActive(bool detail) {
     if (!total || preview || !visible)
         return;
@@ -131,11 +151,21 @@ static void mock() {
     for (int i = 0; i < 2; i++) {
         auto &s = monitors[i];
         s.target.pro = !i;
+        s.target.bits = 10;
+        s.identity = {};
+        lstrcpyW(s.identity.model, i ? L"GWD2160" : L"TCL2006");
+        s.identity.widthMm = i ? 340 : 600;
+        s.identity.heightMm = i ? 220 : 340;
+        s.identity.year = 2026;
+        s.identity.verified = true;
+        s.mccs = i ? 0 : 0x201;
+        s.linkFailed = i;
+        s.lastError = i ? 0xC0262582 : 0;
         lstrcpyW(s.name, i ? L"ARZOPA" : L"27U8A Pro");
         lstrcpyW(s.info, i ? L"1600 × 2560   ·   60 Hz" : L"3840 × 2160   ·   160 Hz");
         s.portrait = i != 0;
         s.scanned[0] = s.scanned[1] = true;
-        int values[] = {78, 51, 36, 2, 6, 47, 48, 50, 60, 15, 1, 0};
+        int values[] = {78, 51, 36, 2, 6, 47, 48, 50, 60, 56, 50, 50, 50, 50, 1, 15, 1, 0};
         for (int k = 0; k < Count; k++) {
             auto &f = s.f[k];
             f.value = values[k];
@@ -144,6 +174,7 @@ static void mock() {
         }
         s.f[Preset] = {6, 255, 4, {5, 6, 8, 11}, !i, 0, 0};
         s.f[Input] = {15, 14, 4, {17, 18, 15, 16}, !i, 0, 0};
+        s.f[Mode] = {1, 255, 3, {1, 2, 3}, !i, 0, 0};
         s.f[Power] = {1, 255, 3, {1, 4, 5}, !i, 0, 0};
     }
 }
@@ -165,18 +196,23 @@ static void refresh(bool warm = false) {
             notify(L"未找到显示器，请重新检测");
             n = 0;
         }
-        int sel = 0;
-        for (int i = 0; i < n; i++)
-            if (same(active().target, fresh[i].target))
-                sel = i;
+        int sel = matchScreen(active(), fresh, n);
+        if (sel < 0)
+            sel = 0;
         if (warm)
             for (int i = 0; i < n; i++)
                 for (int j = 0; j < total; j++) {
                     auto &prev = monitors[j];
-                    if (same(prev.target, fresh[i].target) && prev.f[Hdr].value == fresh[i].f[Hdr].value)
+                    if (same(prev.target, fresh[i].target) &&
+                        prev.identity.serialHash == fresh[i].identity.serialHash &&
+                        prev.f[Hdr].value == fresh[i].f[Hdr].value) {
                         fresh[i].locked = prev.locked;
+                        fresh[i].verified = prev.verified;
+                    }
                 }
-        if (warm && n && same(active().target, fresh[sel].target)) {
+        if (warm && n && same(active().target, fresh[sel].target) &&
+            active().identity.serialHash == fresh[sel].identity.serialHash &&
+            active().f[Hdr].value == fresh[sel].f[Hdr].value) {
             for (int k = Light; k < Preset; k++)
                 fresh[sel].f[k] = active().f[k];
         }
@@ -184,8 +220,9 @@ static void refresh(bool warm = false) {
         memcpy(monitors, fresh, sizeof monitors);
         total = n;
         selected = sel;
+        topologyDirty = false;
         scanActive(false);
-        if (page == Details)
+        if (page == Details || page == Diagnostics || page == Shadows)
             scanActive(true);
     }
     layout();
@@ -199,6 +236,12 @@ static void sendValue(int k, int v) {
     auto &f = s.f[k];
     if (!f.valid || !total || (s.locked & (1u << k)) || (rgb(k) && s.f[Preset].pending))
         return;
+    if (k != Hdr && s.f[Hdr].pending)
+        return;
+    if (picker(k) && !listed(f, v))
+        return;
+    if (!picker(k) && k != Mute && k != Power && (v < 0 || v > f.maximum))
+        return;
     if (preview) {
         if (k == Preset && s.target.pro) {
             for (int i = Red; i <= Blue; i++) {
@@ -211,6 +254,7 @@ static void sendValue(int k, int v) {
         return;
     }
     Job j{s.target, generation, ++sequence, selected, k, v, f.highLevel};
+    j.maximum = f.maximum;
     if (!enqueue(j)) {
         notify(L"写入失败，请重试");
         return;
@@ -221,6 +265,7 @@ static void sendValue(int k, int v) {
     if (k == Hdr)
         redraw();
 }
+static void updateHint();
 static void result(Reply &r) {
     auto j = r.j;
     if (j.epoch != generation || j.screen >= total)
@@ -230,6 +275,12 @@ static void result(Reply &r) {
     if (k < 0) {
         int i = -1 - k;
         s.busy[i] = false;
+        if (i == 1) {
+            s.advertised = j.advertised;
+            s.mccs = j.mccs;
+        }
+        if (!r.ok)
+            s.lastError = j.error;
         s.scanned[i] = true;
         if (i == 0 && !r.ok) {
             s.linkFailed = true;
@@ -251,22 +302,39 @@ static void result(Reply &r) {
                 return;
             f.pending = 0;
             if (r.f.valid) {
+                f.valid = true;
                 f.value = r.f.value;
+                f.highLevel = r.f.highLevel;
                 if (r.f.maximum)
                     f.maximum = r.f.maximum;
             }
-            if (r.ok && (k == Preset || k == Hdr))
+            if (r.ok && (k == Preset || k == Hdr || k == Mode)) {
                 s.locked = 0;
-            if (!r.ok && r.f.valid && r.f.value != j.value && k != Hdr && k != Preset)
+                s.verified = 0;
+            }
+            if (r.ok && r.f.valid && !(j.relative && !j.wheelDelta))
+                s.verified |= 1u << k;
+            if (!r.ok && r.f.valid && r.f.value != j.value && k != Hdr) {
+                s.verified &= ~(1u << k);
                 s.locked |= 1u << k;
+            }
+            if (j.relative && !r.f.valid) {
+                f.valid = false;
+                s.lastError = j.error;
+                s.linkFailed = !!j.error;
+            }
             if (!r.ok && j.screen == selected)
                 notify(k == Hdr                 ? L"HDR 未切换，请检查 Windows 显示设置"
                        : (s.locked & (1u << k)) ? L"当前模式未接受修改，换模式后点刷新"
                                                 : L"未能确认修改，请检查显示器模式");
-            if (r.ok && (k == Input || k == Hdr) && visible)
+            if (r.ok && (k == Input || k == Hdr || k == Mode))
+                topologyDirty = true;
+            if (r.ok && (k == Input || k == Hdr || k == Mode) && visible)
                 SetTimer(panel, Rescan, 550, nullptr);
         }
     }
+    if (j.screen == selected && (k == Light || k == -1))
+        updateHint();
     if (visible && j.screen == selected) {
         layout();
         redraw();
@@ -299,18 +367,21 @@ static const WCHAR *description(int k, int v, WCHAR *buf) {
             return L"HDMI 2";
         }
     }
-    wsprintfW(buf, L"0x%02X", v);
+    wsprintfW(buf, k == Mode ? L"模式 %02X" : L"0x%02X", v);
     return buf;
 }
+static int choiceKey();
 #include "ui.h"
 
+static int choiceKey() { return page == PickMode ? Mode : page == PickInput ? Input : Preset; }
 static void moveTo(int p) {
+    pageDirection = (p == Home || (p == Details && page != Home) || page == Warning) ? -1 : 1;
     page = p;
     pageTime = GetTickCount64();
     hover = focusId = None;
     scrollOffset = 0;
     note[0] = 0;
-    if (p == Details)
+    if ((p == Details || p == Diagnostics) && !active().linkFailed)
         scanActive(true);
     layout();
     animate();
@@ -320,7 +391,7 @@ static void back() {
         hide();
     else if (page == Warning && choiceValue > 0)
         moveTo(PickInput);
-    else if (page == PickPreset || page == PickInput || page == Warning)
+    else if (page == Shadows || page == PickMode || page == PickPreset || page == PickInput || page == Warning)
         moveTo(Details);
     else
         moveTo(Home);
@@ -343,8 +414,8 @@ static void activate(int id) {
             selected = i;
             scanActive(false);
             moveTo(Home);
-        } else if (page == PickInput || page == PickPreset) {
-            int k = page == PickInput ? Input : Preset;
+        } else if (page == PickMode || page == PickInput || page == PickPreset) {
+            int k = choiceKey();
             auto &f = s.f[k];
             if (i >= f.n)
                 return;
@@ -377,6 +448,15 @@ static void activate(int id) {
     case Devices:
         if (total > 1)
             moveTo(PickScreen);
+        break;
+    case Info:
+        moveTo(Diagnostics);
+        break;
+    case Blacks:
+        moveTo(Shadows);
+        break;
+    case Mode:
+        moveTo(PickMode);
         break;
     case More:
         moveTo(Details);

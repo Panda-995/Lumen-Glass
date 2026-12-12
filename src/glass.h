@@ -39,6 +39,7 @@ static void placeRim(bool rebuild = false) {
     Surface edge{};
     if (!edge.resize(w + 2 * pad, h + 2 * pad))
         return;
+    ZeroMemory(edge.pixels, size_t(edge.w) * edge.h * 4);
     float radius = px(24);
     for (int j = 0; j < edge.h; j++) {
         float y = j - pad + .5f, dy = fabsf(y - h * .5f) - (h * .5f - radius);
@@ -54,17 +55,17 @@ static void placeRim(bool rebuild = false) {
             float light = bound(.40f * top + .36f * (1 - x / w) + .16f);
             float shadow = .27f * bound(1 - d / pad) * bound(1 - d / pad);
             float coverage = bound(.5f - d);
-            float inside = bound((d + 2.12f * dpi) / dpi);
+            float inside = bound((d + 1.78f * dpi) / dpi);
             Ink tone = mix(0xff465469, 0xff9db6d0, light);
             tone = mix(tone, 0xffe9f6ff, light * bound((d + 1.55f * dpi) / dpi) * .65f);
             // Feather both sides of the inscribed blur surface. No native effect goes past the curved outline.
             float depth = -d / dpi;
-            float refraction = bound((22 - depth) / 15);
+            float refraction = bound((16.5f - depth) / 9);
             refraction = refraction * refraction * (3 - 2 * refraction);
             float envelope = bound(1 - (depth - 7) * .028f * (depth - 7));
-            Ink base = mix(0xff212b40, 0xff455673, light);
+            Ink base = mix(0xff191f30, 0xff566176, light);
             tone = mix(base, tone, inside);
-            float weight = side < gap ? .81f + .19f * envelope : .98f * refraction;
+            float weight = side < gap ? .69f + .31f * envelope : .98f * refraction;
             inside = inside + (1 - inside) * weight;
             float a = coverage * inside + (1 - coverage) * shadow;
             Ink c = mix(0xff060916, tone, a > 0 ? coverage * inside / a : 0);
@@ -78,8 +79,10 @@ static void placeRim(bool rebuild = false) {
         rimW = w;
         rimH = h;
         rimPad = pad;
-        SetWindowPos(rim, quick ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
+        HWND prev = GetWindow(panel, GW_HWNDPREV);
+        SetWindowPos(rim, prev, 0, 0, 0, 0,
+                     (prev == rim ? SWP_NOZORDER : 0) | SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE |
+                         SWP_SHOWWINDOW | SWP_NOOWNERZORDER);
     }
     edge.drop();
 }
