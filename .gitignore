@@ -1,0 +1,13 @@
+/dist/
+/tests/*.o
+/tests/*.exe
+/tests/icons.bmp
+/.vs/
+/.vscode/
+*.log
+*.pfx
+*.p12
+.env
+.env.*
+Thumbs.db
+.DS_Store

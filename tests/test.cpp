@@ -1,0 +1,290 @@
+// Compiles against the real panel. HDR writes are substituted in this test.
+// --verify-brightness additionally writes the current (unchanged) level to screen 1.
+#define NTDDI_VERSION 0x0A000010
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <assert.h>
+#include <initializer_list>
+static bool simulate = false, modern = true, allowed = true, hdrEnabled = false;
+static LONG WINAPI fakeGet(DISPLAYCONFIG_DEVICE_INFO_HEADER *h) {
+    if (!simulate)
+        return DisplayConfigGetDeviceInfo(h);
+    if (h->type == DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2 && modern) {
+        auto a = (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 *)h;
+        a->advancedColorActive = 1;
+        a->highDynamicRangeSupported = allowed;
+        a->activeColorMode =
+            hdrEnabled ? DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR : DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG;
+        return 0;
+    }
+    if (h->type == DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO && !modern) {
+        auto a = (DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO *)h;
+        a->advancedColorSupported = allowed;
+        a->advancedColorEnabled = hdrEnabled;
+        return 0;
+    }
+    return ERROR_NOT_SUPPORTED;
+}
+static LONG WINAPI fakeSet(DISPLAYCONFIG_DEVICE_INFO_HEADER *h) {
+    assert(simulate && h->id == 59 && h->adapterId.LowPart == 998);
+    if (modern) {
+        assert(h->type == DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE);
+        hdrEnabled = ((DISPLAYCONFIG_SET_HDR_STATE *)h)->enableHdr;
+    } else {
+        assert(h->type == DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE);
+        hdrEnabled = ((DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE *)h)->enableAdvancedColor;
+    }
+    return 0;
+}
+#define DisplayConfigGetDeviceInfo fakeGet
+#define DisplayConfigSetDeviceInfo fakeSet
+#define wWinMain LumenEntry
+#include "../src/main.cpp"
+static void pump() {
+    for (int i = 0; i < 600; i++) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+            DispatchMessageW(&m);
+        if (!active().busy[0] && !active().busy[1] && !pendingWrites())
+            return;
+        Sleep(10);
+    }
+    assert(!"monitor request timeout");
+}
+static void checkFrame() {
+    layout(true);
+    HDC dc = GetDC(panel);
+    paint(dc);
+    ReleaseDC(panel, dc);
+    for (int i = 0; i < hitCount; i++) {
+        auto a = hits[i];
+        assert(a.x >= 0 && a.y >= 0 && a.x + a.w <= width + 1 && a.y + a.h <= contentEnd + 1);
+        assert(hit(a.x + a.w / 2, a.y + a.h / 2) == a.id);
+    }
+}
+int wmain(int argc, wchar_t **argv) {
+    Feature f{};
+    const char *caps = "(vcp(10 14(05 06 0B) 60(11 12 0f 10) 62 D6(01 04 05)))";
+    assert(supports(caps, code[Input], f) && f.n == 4 && f.choices[2] == 15);
+    f = {};
+    assert(!supports(caps, 0x12, f));
+    assert(!supports("xxvc", 0x12, f));
+    running = true;
+    assert(enqueue({{}, 0, 0, 0, -1, 0}));
+    assert(enqueue({{}, 0, 1, 0, Light, 30}));
+    assert(enqueue({{}, 0, 2, 1, Light, 50}));
+    assert(enqueue({{}, 0, 3, 0, Light, 40}));
+    assert(waiting == 3 && jobs[0].value == 40 && jobs[1].value == 50 && jobs[2].key == -1);
+    running = false;
+    invalidateJobs();
+    puts("PASS VCP lists, queue isolation, coalescing, write priority");
+    simulate = true;
+    Target t{};
+    t.id = 59;
+    t.adapter.LowPart = 998;
+    for (int i = 0; i < 2; i++) {
+        modern = i == 0;
+        allowed = true;
+        assert(hdrInfo(t, f) && f.valid && !f.value);
+        assert(setHdr(t, true) && hdrEnabled);
+        assert(hdrInfo(t, f) && f.value);
+        assert(setHdr(t, false) && !hdrEnabled);
+        allowed = false;
+        assert(!setHdr(t, true) && !hdrEnabled);
+    }
+    puts("PASS simulated Windows HDR on/off, WCG, legacy and unavailable");
+    simulate = false;
+    instance = GetModuleHandleW(nullptr);
+    WNDCLASSW wc{};
+    wc.hInstance = instance;
+    wc.lpfnWndProc = windowProc;
+    wc.lpszClassName = L"Lumen.Test";
+    RegisterClassW(&wc);
+    panel = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"test", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                            instance, nullptr);
+    assert(panel);
+    preview = true;
+    mock();
+    visible = true;
+    prepare();
+    reduced = true;
+    for (float scale : {1.f, 1.25f, 1.5f, 2.f}) {
+        dpi = scale;
+        for (int small = 0; small < 2; small++) {
+            quick = small;
+            page = Home;
+            selected = 0;
+            checkFrame();
+            assert(findHit(Light) && findHit(Hdr) && findHit(More));
+            assert((findHit(Startup) != nullptr) == !quick);
+            activate(Hdr);
+            assert(active().f[Hdr].value);
+            activate(Hdr);
+            activate(More);
+            checkFrame();
+            activate(Preset);
+            checkFrame();
+            activate(Choice + 1);
+            checkFrame();
+            activate(Input);
+            checkFrame();
+            activate(Choice);
+            assert(page == Warning);
+            checkFrame();
+            activate(Cancel);
+            back();
+            activate(Power);
+            checkFrame();
+            activate(Cancel);
+            back();
+            activate(Devices);
+            checkFrame();
+            activate(Choice + 1);
+            checkFrame();
+            assert(findHit(Hdr) && !findHit(Light));
+            activate(Devices);
+            activate(Choice);
+        }
+    }
+    puts("PASS main, tray, monitor picker, HDR-only, presets, confirmation, 100-200% DPI");
+    DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int n = 0; n < 15; n++) {
+        hide();
+        visible = true;
+        prepare();
+        checkFrame();
+    }
+    DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    printf("PASS 15 open/close cycles GDI objects %lu -> %lu\n", before, after);
+    assert(after <= before + 2);
+    hide();
+    preview = false;
+    total = selected = 0;
+    if (argc > 1 && !lstrcmpW(argv[1], L"--verify-brightness")) {
+        visible = true;
+        InterlockedExchange(&panelOpen, 1);
+        refresh();
+        pump();
+        assert(total);
+        auto &f = active().f[Light];
+        assert(f.valid && f.maximum > 0);
+        int v = f.value;
+        note[0] = 0;
+        sendValue(Light, v);
+        pump();
+        assert(!note[0] && v == f.value);
+        printf("PASS physical monitor %ls DDC/CI same-value write, confirmed %d/%d\n", active().name, v,
+               f.maximum);
+        hide();
+    }
+    if (argc > 1 && !lstrcmpW(argv[1], L"--verify-rgb")) {
+        visible = true;
+        prepare();
+        quick = false;
+        page = Details;
+        reduced = true;
+        dpi = 1.25f;
+        InterlockedExchange(&panelOpen, 1);
+        refresh();
+        pump();
+        checkFrame();
+        assert(total && active().target.pro && active().f[Preset].value == 6 && !active().f[Hdr].value);
+        assert(findHit(EnableRGB) && !findHit(Red));
+        activate(EnableRGB);
+        pump();
+        checkFrame();
+        bool pass = active().f[Preset].value == 11 && !offerRGB();
+        for (int i = Red; i <= Blue && pass; i++) {
+            Feature f = active().f[i];
+            pass = f.valid && f.maximum == 255 && findHit(i) && f.value > 1;
+            if (!pass)
+                break;
+            note[0] = 0;
+            adjust(i, -1);
+            pump();
+            int observed = active().f[i].value;
+            sendValue(i, f.value);
+            pump();
+            int restored = active().f[i].value;
+            pass = !note[0] && observed == f.value - 1 && restored == f.value;
+            printf("Channel %02X: %d -> %d -> %d (max %d)\n", code[i], f.value, observed, restored, f.maximum);
+        }
+        sendValue(Preset, 6);
+        pump();
+        checkFrame();
+        assert(pass && offerRGB() && active().f[Preset].value == 6);
+        puts("PASS 27U8A Pro custom preset and RGB controls, original preset restored");
+        hide();
+    }
+    if (argc > 1 && !lstrcmpW(argv[1], L"--detect")) {
+        visible = true;
+        prepare();
+        quick = false;
+        page = Home;
+        reduced = true;
+        dpi = 1.25f;
+        InterlockedExchange(&panelOpen, 1);
+        refresh();
+        pump();
+        checkFrame();
+        assert(total == 2 && active().target.pro && active().f[Light].valid && active().f[Hdr].valid);
+        assert(!active().f[Volume].valid && !active().f[Mute].valid);
+        activate(More);
+        pump();
+        checkFrame();
+        assert(active().f[Input].valid && active().f[Preset].valid);
+        if (active().f[Preset].value == 11) {
+            assert(active().f[Red].maximum == 255 && findHit(Red) && findHit(Green) && findHit(Blue));
+        }
+        back();
+        activate(Devices);
+        activate(Choice + 1);
+        pump();
+        checkFrame();
+        assert(!hasMain() && active().linkFailed && findHit(Hdr) && !findHit(More));
+        activate(Devices);
+        activate(Choice);
+        pump();
+        checkFrame();
+        assert(findHit(Light) && active().target.pro);
+        auto &f = active().f[Contrast];
+        assert(f.valid);
+        f.pending = 123;
+        Reply rejected{{active().target, generation, 123, selected, Contrast, f.value + 1}, f, false};
+        result(rejected);
+        checkFrame();
+        assert(!findHit(Contrast));
+        activate(Refresh);
+        pump();
+        checkFrame();
+        assert(findHit(Contrast));
+        puts("PASS actual 27U8A Pro / ARZOPA identification, DDC vs HDMI bus failure, HDR, switch back, "
+             "simulated read-only + refresh");
+        hide();
+    }
+    Surface iconTest{};
+    iconTest.resize(240, 64);
+    for (int x = 0; x < 240; x++)
+        for (int y = 0; y < 64; y++)
+            ((Ink *)iconTest.pixels)[240 * y + x] = x < 120 ? 0xfff3f3f3 : 0xff161820;
+    for (int n = 0; n < 6; n++) {
+        int size = 16 + 4 * (n % 3);
+        auto h = brightnessIcon(size, n < 3);
+        assert(h);
+        DrawIconEx(iconTest.dc, 20 + 40 * n - size / 2, 32 - size / 2, h, size, size, 0, nullptr, DI_NORMAL);
+        DestroyIcon(h);
+    }
+    GdiFlush();
+    FILE *out = fopen("icons.bmp", "wb");
+    BITMAPFILEHEADER file{0x4d42, 54 + 240 * 64 * 4, 0, 0, 54};
+    BITMAPINFOHEADER info{40, 240, -64, 1, 32, 0, 0, 0, 0, 0, 0};
+    fwrite(&file, sizeof(file), 1, out);
+    fwrite(&info, sizeof(info), 1, out);
+    fwrite(iconTest.pixels, 240 * 64 * 4, 1, out);
+    fclose(out);
+    iconTest.drop();
+    DestroyWindow(panel);
+    return 0;
+}
