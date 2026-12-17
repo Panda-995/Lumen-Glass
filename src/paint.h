@@ -30,8 +30,10 @@ struct Surface {
     int w, h;
     void drop() {
         if (dc) {
-            SelectObject(dc, old);
-            DeleteObject(bitmap);
+            if (old)
+                SelectObject(dc, old);
+            if (bitmap)
+                DeleteObject(bitmap);
             DeleteDC(dc);
         }
         *this = {};
@@ -48,12 +50,13 @@ struct Surface {
         b.biPlanes = 1;
         b.biBitCount = 32;
         dc = CreateCompatibleDC(nullptr);
+        if (!dc)
+            return false;
         bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&pixels, nullptr, 0);
-        if (!bitmap || !dc) {
+        if (!bitmap || !(old = SelectObject(dc, bitmap))) {
             drop();
             return false;
         }
-        old = SelectObject(dc, bitmap);
         w = x;
         h = y;
         return true;

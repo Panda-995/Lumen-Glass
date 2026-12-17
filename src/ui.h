@@ -235,7 +235,7 @@ static void device(float y, int i, bool list) {
     int id = list ? Choice + i : Devices;
     if (quick && !list)
         end -= 83;
-    if (list || total > 1) {
+    if (list || total > 0) {
         area(id, m - 6, y - 24, end - m + 10, 48);
         if (hover == id || down == id || (list && i == selected))
             box(m - 6, y - 24, end - m + 10, 48, 15, 0x1bffffff);

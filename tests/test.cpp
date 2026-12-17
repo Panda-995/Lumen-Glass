@@ -64,7 +64,86 @@ static void checkFrame() {
         assert(hit(a.x + a.w / 2, a.y + a.h / 2) == a.id);
     }
 }
+static void clickControl(int id) {
+    checkFrame();
+    auto a = findHit(id);
+    assert(a);
+    LPARAM pos = MAKELPARAM(px(a->x + a->w / 2) - inset(), px(a->y + a->h / 2 - scrollOffset) - inset());
+    SendMessageW(panel, WM_LBUTTONDOWN, MK_LBUTTON, pos);
+    SendMessageW(panel, WM_LBUTTONUP, 0, pos);
+}
+static void checkStopped() {
+    for (auto &strip : strips)
+        assert(!strip.window && !strip.image.dc && !strip.image.bitmap);
+    assert(!KillTimer(panel, Pulse));
+}
+// Opt in with --pulse: exercise the real mouse/keyboard paths and layered
+// windows with mock controls. The screen hosting the test panel is highlighted.
+static void checkPulsePicker() {
+    for (int cmd : {Show, Quick}) {
+        command(cmd);
+        assert(visible && page == Home && quick == (cmd == Quick));
+        checkStopped();
+        reduced = cmd == Quick;
+        RECT r{};
+        assert(pulseBounds(active().target, r));
+        clickControl(Devices);
+        assert(page == PickScreen);
+        checkStopped();
+        HWND foreground = GetForegroundWindow();
+        unsigned writes = sequence;
+        clickControl(Choice + 1);
+        assert(selected == 1 && page == Home && !active().f[Light].valid);
+        assert(GetForegroundWindow() == foreground && sequence == writes && !pendingWrites());
+        int pad = strips[0].image.h;
+        assert(pad > 0);
+        RECT expected[] = {{r.left, r.top, r.right, r.top + pad},
+                           {r.left, r.bottom - pad, r.right, r.bottom},
+                           {r.left, r.top + pad, r.left + pad, r.bottom - pad},
+                           {r.right - pad, r.top + pad, r.right, r.bottom - pad}};
+        constexpr DWORD flags =
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        for (int i = 0; i < 4; ++i) {
+            HWND h = strips[i].window;
+            RECT actual{};
+            assert(IsWindowVisible(h) && GetWindowRect(h, &actual) && EqualRect(&actual, &expected[i]));
+            assert((GetWindowLongPtrW(h, GWL_EXSTYLE) & flags) == flags);
+        }
+        ULONGLONG deadline = pulseStart + 2000;
+        while (strips[0].window && GetTickCount64() < deadline) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
+                DispatchMessageW(&m);
+            Sleep(5);
+        }
+        checkStopped();
+        clickControl(Devices);
+        checkFrame();
+        for (int i = 0; i < hitCount && focusId != Choice + 1; ++i)
+            SendMessageW(panel, WM_KEYDOWN, VK_DOWN, 0);
+        SendMessageW(panel, WM_KEYDOWN, VK_RETURN, 0);
+        assert(selected == 1 && page == Home && strips[0].window); // reselect
+        HWND old = strips[0].window;
+        clickControl(Devices);
+        clickControl(Choice);
+        assert(selected == 0 && strips[0].window && !IsWindow(old));
+        SendMessageW(panel, WM_DISPLAYCHANGE, 0, 0);
+        SendMessageW(panel, WM_TIMER, Pulse, 0);
+        checkStopped();
+        total = 1;
+        clickControl(Devices);
+        assert(page == Home && strips[0].window);
+        command(Hide);
+        checkStopped();
+        total = 2;
+    }
+    puts("PASS selection pulse: main/tray, keyboard, reselection, geometry, timeout and cancellation");
+}
 int wmain(int argc, wchar_t **argv) {
+    assert(!pulseAlpha(0) && pulseAlpha(280) == 200 && !pulseAlpha(800));
+    for (UINT i = 1; i <= pulseMs; ++i)
+        assert(i <= 280 ? pulseAlpha(i - 1) <= pulseAlpha(i) : pulseAlpha(i - 1) >= pulseAlpha(i));
+    puts("PASS single pulse envelope");
     BYTE b[128] = {0, 255, 255, 255, 255, 255, 255, 0, 0x50, 0x6c, 6, 32, 1};
     b[16] = 29;
     b[17] = 36;
@@ -130,6 +209,9 @@ int wmain(int argc, wchar_t **argv) {
     }
     puts("PASS simulated Windows HDR on/off, WCG, legacy and unavailable");
     simulate = false;
+    bool pulseTest = argc > 1 && !lstrcmpW(argv[1], L"--pulse");
+    if (pulseTest)
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     instance = GetModuleHandleW(nullptr);
     WNDCLASSW wc{};
     wc.hInstance = instance;
@@ -141,6 +223,11 @@ int wmain(int argc, wchar_t **argv) {
     assert(panel);
     preview = true;
     mock();
+    if (pulseTest) {
+        checkPulsePicker();
+        DestroyWindow(panel);
+        return 0;
+    }
     visible = true;
     prepare();
     reduced = true;

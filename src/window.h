@@ -1,5 +1,6 @@
 #pragma once
 #include "glass.h"
+#include "identify.h"
 static bool placing;
 static ULONGLONG dismissed;
 static RECT work;
@@ -126,6 +127,7 @@ static void drag(float x) {
     redraw();
 }
 static void hide() {
+    stopPulse();
     if (!visible)
         return;
     endDrag();
@@ -155,6 +157,7 @@ static void show(int cmd) {
         return;
     }
     if (visible) {
+        stopPulse();
         endDrag();
         visible = false;
         ShowWindow(panel, SW_HIDE);
@@ -306,6 +309,9 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             hide();
         }
         break;
+    case WM_DESTROY:
+        stopPulse();
+        break;
     case WM_CLOSE:
         hide();
         return 0;
@@ -315,11 +321,13 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE:
     case WM_DEVICECHANGE:
+        stopPulse();
         topologyDirty = true;
         if (visible && !preview)
             SetTimer(h, Rescan, 650, nullptr);
         return msg == WM_DEVICECHANGE ? TRUE : 0;
     case WM_POWERBROADCAST:
+        stopPulse();
         if (wp == PBT_APMRESUMEAUTOMATIC)
             topologyDirty = true;
         if (visible && wp == PBT_APMRESUMEAUTOMATIC)
@@ -330,6 +338,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             placeRim();
         break;
     case WM_SETTINGCHANGE:
+        stopPulse();
         if (tray.hWnd && (!lp || !lstrcmpiW((LPCWSTR)lp, L"ImmersiveColorSet")))
             trayIcon(true);
         if (visible) {
@@ -429,6 +438,10 @@ static LRESULT CALLBACK windowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
+        if (wp == Pulse) {
+            tickPulse();
+            return 0;
+        }
         if (wp == CheckHover) {
             if (!mouseOverTray())
                 stopWheel();

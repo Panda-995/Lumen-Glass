@@ -36,7 +36,7 @@ enum Action {
     Choice = 200
 };
 enum View { Home, Details, PickScreen, PickPreset, PickInput, PickMode, Diagnostics, Shadows, Warning };
-enum Timers { Motion = 1, Notify, Rescan, Dispatch };
+enum Timers { Motion = 1, Notify, Rescan, Dispatch, Pulse };
 static const WCHAR *names[] = {L"亮度", L"对比度", L"音量",     L"静音",   L"色温",       L"红色",
                                L"绿色", L"蓝色",   L"锐度",     L"饱和度", L"色调",       L"红色",
                                L"绿色", L"蓝色",   L"图像模式", L"输入源", L"关闭显示器", L"HDR"};
@@ -69,6 +69,8 @@ static void layout(bool position = false);
 static void show(int cmd);
 static void hide();
 static void activate(int id);
+static void stopPulse();
+static void identifyScreen(const Target &target);
 static void command(int cmd);
 static void redraw() {
     if (visible)
@@ -181,6 +183,7 @@ static void mock() {
 static void refresh(bool warm = false) {
     if (!visible)
         return;
+    stopPulse();
     if (preview) {
         if (!total)
             mock();
@@ -401,6 +404,7 @@ static void activate(int id) {
     if (id >= Choice) {
         int i = id - Choice;
         if (page == PickScreen && i < total) {
+            stopPulse();
             if (selected != i && !preview && !monitors[i].busy[0] && !monitors[i].busy[1]) {
                 auto &next = monitors[i];
                 next.seen = 0;
@@ -414,6 +418,7 @@ static void activate(int id) {
             selected = i;
             scanActive(false);
             moveTo(Home);
+            identifyScreen(active().target);
         } else if (page == PickMode || page == PickInput || page == PickPreset) {
             int k = choiceKey();
             auto &f = s.f[k];
@@ -448,6 +453,8 @@ static void activate(int id) {
     case Devices:
         if (total > 1)
             moveTo(PickScreen);
+        else if (total == 1)
+            identifyScreen(s.target);
         break;
     case Info:
         moveTo(Diagnostics);
