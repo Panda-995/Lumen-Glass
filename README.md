@@ -8,17 +8,29 @@
   &nbsp; · &nbsp;
   <a href="https://github.com/Panda-995/Lumen-Glass/releases/latest">便携包与校验值</a>
   &nbsp; · &nbsp;
+  <a href="#latest-changes">最近更新</a>
+  &nbsp; · &nbsp;
   <a href="#compatibility">兼容性</a>
   &nbsp; · &nbsp;
   <a href="#build">从源码构建</a>
 </p>
-<p align="center"><sub>v3.0.0 &nbsp; · &nbsp; 85 KiB &nbsp; · &nbsp; Windows 11 x64 &nbsp; · &nbsp; 单文件免安装 &nbsp; · &nbsp; 原生 C++ &nbsp; · &nbsp; MIT</sub></p>
+<p align="center"><sub>v3.0.1 &nbsp; · &nbsp; 87 KiB &nbsp; · &nbsp; Windows 11 x64 &nbsp; · &nbsp; 单文件免安装 &nbsp; · &nbsp; 原生 C++ &nbsp; · &nbsp; MIT</sub></p>
 
 <p align="center">
   <img src="assets/main.png" width="44%" alt="主窗口，含亮度、对比度、HDR 和登录启动开关">
   &nbsp;&nbsp;
   <img src="assets/tray.png" width="38%" alt="单击托盘太阳后打开的半透明快捷面板">
 </p>
+
+<a id="latest-changes"></a>
+
+## 最近更新 · v3.0.1
+
+- **选屏时看一眼边框。** 在主窗口或托盘快捷面板点显示器名称并选中一块屏，只有目标屏的四边会亮起一圈蓝色柔光，约 0.8 秒后淡出。选同一块屏会再亮一次；只接一块屏时，点名称即可。
+- **只提示，不改设置。** 提示不会抢焦点、挡鼠标或修改亮度与 HDR。Windows 关闭动画效果时改为短暂静态边框；复制模式下无法逐屏定位，因此不显示提示。
+- 在 `--preview` 模式下，两个模拟设备都在面板所在的屏幕演示。用 `Lumen.exe --preview --quit` 退出预览。
+
+[完整更新记录](CHANGELOG.md)
 
 ## 第一次使用
 
@@ -27,12 +39,6 @@
 3. 关闭窗口后，Lumen Glass 留在系统托盘。单击太阳打开快捷面板，右键可退出。开启 **登录时自动启动** 后，下次登录会直接进入托盘。
 
 多屏用户可以用分辨率、刷新率和 DP / HDMI 接口区分设备。显示器通过 DDC/CI 接收硬件调节指令。HDR 则由 Windows 逐屏控制，即使 DDC/CI 通信失败，支持 HDR 的屏幕也能保留独立开关。
-
-### 确认选中了哪块屏（源码版）
-
-在主窗口或托盘快捷面板点击显示器名称，从列表选中一块屏。只有这块屏的四边会亮起一圈蓝色柔光，约 0.8 秒后淡出。再选同一块屏可以重看；只接一块屏时，点名称即可。提示不会修改亮度或 HDR，也不要求 DDC/CI 可用。关闭 Windows 动画效果后只短暂显示静态边框。复制模式下无法单独标识的屏幕不会显示提示。
-
-在 `--preview` 模式里，两个模拟设备都用面板所在的屏幕演示。用 `Lumen.exe --preview --quit` 退出预览。
 
 ## 3.0 新增显示器信息
 

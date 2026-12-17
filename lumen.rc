@@ -1,8 +1,8 @@
 1 ICON "lumen.ico"
 
 1 VERSIONINFO
-FILEVERSION 3,0,0,0
-PRODUCTVERSION 3,0,0,0
+FILEVERSION 3,0,1,0
+PRODUCTVERSION 3,0,1,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -12,7 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Lumen Glass"
       VALUE "ProductName", "Lumen Glass"
-      VALUE "FileVersion", "3.0.0"
+      VALUE "FileVersion", "3.0.1"
+      VALUE "ProductVersion", "3.0.1"
       VALUE "OriginalFilename", "lumen.exe"
       VALUE "LegalCopyright", "MIT"
     END
